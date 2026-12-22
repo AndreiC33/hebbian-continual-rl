@@ -24,7 +24,8 @@ keep adapting where gradient-trained agents (PPO, PPO + continual backprop) stal
 | Hebbian network + ES pipeline (CartPole pilot) | ✅ done |
 | Non-stationary CartPole (changing physics, reversed motor) | ✅ done |
 | Continual test protocol + PPO baseline with plasticity metrics | ✅ done |
-| Reward-modulated Hebbian rule | ⏳ next |
+| Ablations: constant term D is a shortcut; rule without D | ✅ done |
+| Reward-modulated (stress) Hebbian rule | 🧪 implemented, to be evaluated without D |
 | PPO + continual backprop baseline | ⏳ |
 | Continual experiments on Brax tasks (Colab GPU) | ⏳ |
 
@@ -39,6 +40,10 @@ random weight initialisations:
 | Evolved Hebbian rules on | **500.0 ± 0.0** |
 
 ![pilot](results/pilot_cartpole.png)
+
+> **Caveat (found later by ablation):** keeping only the constant term D of these rules also scores
+> 500/500, and removing D drops the score to ~34. So this pilot shows that the pipeline works, but the
+> controller comes from D, not from activity-dependent self-organization. See the next section.
 
 ## Continual experiment: non-stationary CartPole
 
@@ -58,7 +63,32 @@ Protocol:
      (so PPO gets 8× more experience than the Hebbian agent, which makes it a strong baseline). Also logs
      dormant units, effective rank (srank) and weight norm at the end of each segment.
 
-Each run writes `results/continual_<agent>_<kind>.csv` with one row per seed and segment.
+Each run writes `results/continual_<agent>_<kind>[...].csv` with one row per seed and segment.
+
+### Important: drop the constant term D
+
+The rule's D term changes a weight at every step regardless of activity. With the per-step weight
+normalization, evolution uses it to drive the weights to a fixed pattern: a hard-coded controller.
+Ablation of rules evolved **with** D: keeping only D gives the same performance (1.1 vs 0.8 falls/1k,
+normal motor) and the agent never adapts to the reversed motor (~40 falls/1k).
+
+With `--no-d`, every weight change depends on the activity of the neurons a synapse connects, and the
+evolved rules **do** adapt to the reversed motor. Quick test (200 generations, best validation rules,
+held-out 50-segment schedule, 5 seeds), falls per 1,000 steps:
+
+| Agent | Normal motor | Reversed motor |
+|---|---|---|
+| Hebbian, no D | **0.16** | **0.48** |
+| Hebbian, with D | 1.8 | 38.2 |
+| PPO | 5.6 | 26.5 |
+| Plasticity off | 22.4 | 25.1 |
+
+On wider physics ranges than training (`--kind ood`): 1.4 (normal) and 3.5 (reversed).
+Ablation at test time: removing the correlation term A changes nothing, but removing either the
+presynaptic term B or the postsynaptic term C brings the agent back to plasticity-off level. The
+adaptation comes from local, activity-dependent (non-associative) plasticity.
+
+Controls: `--ablate ABC` keeps only D (the shortcut); `--ablate A`, `B`, `C` test each term.
 
 ## Setup
 
@@ -78,17 +108,28 @@ On Windows this installs CPU-only JAX (fine for development). For GPU runs use G
 python -m scripts.pilot_cartpole --generations 200
 python -m scripts.plot_pilot
 
-# continual experiment
-python -m scripts.train_hebbian_ns --generations 300
-python -m scripts.run_continual --agent hebbian --rules results/hebbian_ns_rules.npy
-python -m scripts.run_continual --agent static  --rules results/hebbian_ns_rules.npy
+# continual experiment, rule without D (main)
+python -m scripts.train_hebbian_ns --no-d --generations 200
+python -m scripts.run_continual --agent hebbian --no-d --rules results/hebbian_ns_nod_rules.npy
+python -m scripts.run_continual --agent hebbian --no-d --rules results/hebbian_ns_nod_rules.npy --kind ood
+python -m scripts.run_continual --agent static  --no-d --rules results/hebbian_ns_nod_rules.npy
 python -m scripts.run_continual --agent ppo
+
+# ablations (one term at a time)
+python -m scripts.run_continual --agent hebbian --no-d --rules results/hebbian_ns_nod_rules.npy --ablate A
+
+# long runs (200 physics changes)
+python -m scripts.run_continual --agent ppo --segments 200 --tag long
+python -m scripts.run_continual --agent hebbian --no-d --rules results/hebbian_ns_nod_rules.npy --segments 200 --tag long
+
+# reward-modulated (stress) rule
+python -m scripts.train_hebbian_ns --modulated --no-d
 ```
 
 ## Repository layout
 
 ```
-hcrl/hebbian.py     Hebbian network with per-synapse ABCD rules
+hcrl/hebbian.py     Hebbian network with per-synapse ABCD rules (+ stress-modulated variant)
 hcrl/envs.py        non-stationary continuous CartPole + physics schedules
 hcrl/lifetime.py    one continual lifetime of a Hebbian agent
 hcrl/ppo.py         continual PPO + plasticity metrics (dormant units, srank, weight norm)
